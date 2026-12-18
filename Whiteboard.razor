@@ -1,0 +1,233 @@
+@page "/"
+@implements IAsyncDisposable
+@inject IJSRuntime JS
+
+<PageTitle>Whiteboard Studio</PageTitle>
+
+<div class="app-shell">
+    <header class="topbar">
+        <div class="brand-block">
+            <div class="brand-mark" aria-hidden="true">W</div>
+            <div>
+                <div class="brand-name">Whiteboard Studio</div>
+                <div class="brand-subtitle">A simple space for your ideas</div>
+            </div>
+        </div>
+
+        <div class="top-actions">
+            <button class="action-button" type="button" title="Undo (Ctrl+Z)" @onclick="UndoAsync">
+                <span class="action-icon">↶</span><span>Undo</span>
+            </button>
+            <button class="action-button" type="button" title="Redo (Ctrl+Y)" @onclick="RedoAsync">
+                <span class="action-icon">↷</span><span>Redo</span>
+            </button>
+            <span class="toolbar-divider"></span>
+            <button class="action-button clear-button" type="button" @onclick="ClearAsync">
+                <span class="action-icon">⌫</span><span>Clear</span>
+            </button>
+            <button class="export-button" type="button" @onclick="ExportAsync">
+                <span aria-hidden="true">↓</span> Export PNG
+            </button>
+        </div>
+    </header>
+
+    <main class="workspace">
+        <aside class="tool-panel" aria-label="Drawing tools">
+            <div class="panel-section">
+                <div class="section-heading">TOOLS</div>
+                <div class="tool-grid">
+                    <button class="tool-button @(activeTool == "pen" ? "selected" : "")" type="button" @onclick='() => SelectToolAsync("pen")' title="Pen">
+                        <span class="tool-symbol pen-symbol">✎</span><span>Pen</span>
+                    </button>
+                    <button class="tool-button @(activeTool == "marker" ? "selected" : "")" type="button" @onclick='() => SelectToolAsync("marker")' title="Marker">
+                        <span class="tool-symbol marker-symbol">▰</span><span>Marker</span>
+                    </button>
+                    <button class="tool-button @(activeTool == "highlighter" ? "selected" : "")" type="button" @onclick='() => SelectToolAsync("highlighter")' title="Highlighter">
+                        <span class="tool-symbol highlighter-symbol">▱</span><span>Highlight</span>
+                    </button>
+                    <button class="tool-button @(activeTool == "eraser" ? "selected" : "")" type="button" @onclick='() => SelectToolAsync("eraser")' title="Eraser">
+                        <span class="tool-symbol eraser-symbol">▰</span><span>Eraser</span>
+                    </button>
+                </div>
+            </div>
+
+            <div class="panel-section color-section">
+                <div class="section-title-row">
+                    <div class="section-heading">COLOR</div>
+                    <span class="color-value">@currentColor.ToUpperInvariant()</span>
+                </div>
+                <div class="color-grid">
+                    @foreach (var color in palette)
+                    {
+                        <button @key="color"
+                                class="color-swatch @(currentColor.Equals(color, StringComparison.OrdinalIgnoreCase) ? "color-selected" : "")"
+                                style="background-color: @color"
+                                type="button"
+                                aria-label="Select color @color"
+                                title="@color"
+                                @onclick="() => SelectColorAsync(color)">
+                        </button>
+                    }
+                    <label class="custom-color" title="Choose a custom color">
+                        <span>＋</span>
+                        <input type="color" aria-label="Choose custom color" value="@currentColor" @onchange="OnCustomColorChangedAsync" />
+                    </label>
+                </div>
+            </div>
+
+            <div class="panel-section size-section">
+                <div class="section-title-row">
+                    <div class="section-heading">SIZE</div>
+                    <span class="size-value">@brushSize px</span>
+                </div>
+                <input class="size-slider" type="range" min="1" max="40" value="@brushSize" @oninput="OnSizeChangedAsync" aria-label="Brush size" />
+                <div class="slider-labels"><span>Fine</span><span>Thick</span></div>
+                <div class="size-preview-wrap">
+                    <div class="size-preview" style="width: @(Math.Clamp(brushSize, 3, 32))px; height: @(Math.Clamp(brushSize, 3, 32))px; background: @(activeTool == "eraser" ? "#cbd5e1" : currentColor);"></div>
+                </div>
+            </div>
+
+            <div class="panel-tip">
+                <div class="tip-icon">✦</div>
+                <div class="tip-title">Quick tip</div>
+                <p>Use your mouse, trackpad, touchscreen or stylus to draw on the canvas.</p>
+            </div>
+        </aside>
+
+        <section class="canvas-area" aria-label="Whiteboard canvas">
+            <div class="canvas-toolbar">
+                <div class="canvas-heading">
+                    <span class="live-dot"></span>
+                    <span>Untitled board</span>
+                </div>
+                <div class="canvas-help">Your ideas, all in one place</div>
+            </div>
+            <div class="canvas-frame">
+                <canvas @ref="canvasElement" class="drawing-canvas" aria-label="Whiteboard drawing surface"></canvas>
+            </div>
+            <footer class="canvas-footer">
+                <span>Tool: <strong>@ToolName</strong></span>
+                <span>Brush size: <strong>@brushSize px</strong></span>
+                <span class="footer-hint">Tip: Ctrl + Z to undo</span>
+            </footer>
+        </section>
+    </main>
+</div>
+
+@code {
+    private readonly string[] palette =
+    [
+        "#1F2937", "#EF4444", "#F97316", "#EAB308", "#22C55E",
+        "#14B8A6", "#3B82F6", "#6366F1", "#A855F7", "#EC4899"
+    ];
+
+    private ElementReference canvasElement;
+    private IJSObjectReference? whiteboardModule;
+    private string activeTool = "pen";
+    private string currentColor = "#1F2937";
+    private int brushSize = 5;
+    private bool initialized;
+
+    private string ToolName => activeTool switch
+    {
+        "pen" => "Pen",
+        "marker" => "Marker",
+        "highlighter" => "Highlighter",
+        "eraser" => "Eraser",
+        _ => "Pen"
+    };
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+            return;
+
+        try
+        {
+            whiteboardModule = await JS.InvokeAsync<IJSObjectReference>("import", "./js/whiteboard.js");
+            await whiteboardModule.InvokeVoidAsync("initialize", canvasElement);
+            await ApplySettingsAsync();
+            initialized = true;
+        }
+        catch (JSException)
+        {
+            // The page can still render; the board will initialize after a refresh if scripts load late.
+        }
+    }
+
+    private async Task SelectToolAsync(string tool)
+    {
+        activeTool = tool;
+        await ApplySettingsAsync();
+    }
+
+    private async Task SelectColorAsync(string color)
+    {
+        currentColor = color;
+        await ApplySettingsAsync();
+    }
+
+    private async Task OnCustomColorChangedAsync(ChangeEventArgs args)
+    {
+        if (args.Value is string color && !string.IsNullOrWhiteSpace(color))
+        {
+            currentColor = color;
+            await ApplySettingsAsync();
+        }
+    }
+
+    private async Task OnSizeChangedAsync(ChangeEventArgs args)
+    {
+        if (int.TryParse(Convert.ToString(args.Value, CultureInfo.InvariantCulture), out var size))
+        {
+            brushSize = Math.Clamp(size, 1, 40);
+            await ApplySettingsAsync();
+        }
+    }
+
+    private async Task ApplySettingsAsync()
+    {
+        if (whiteboardModule is not null)
+            await whiteboardModule.InvokeVoidAsync("setOptions", activeTool, currentColor, brushSize);
+    }
+
+    private async Task UndoAsync()
+    {
+        if (whiteboardModule is not null)
+            await whiteboardModule.InvokeVoidAsync("undo");
+    }
+
+    private async Task RedoAsync()
+    {
+        if (whiteboardModule is not null)
+            await whiteboardModule.InvokeVoidAsync("redo");
+    }
+
+    private async Task ClearAsync()
+    {
+        if (whiteboardModule is not null)
+            await whiteboardModule.InvokeVoidAsync("clearBoard");
+    }
+
+    private async Task ExportAsync()
+    {
+        if (whiteboardModule is not null)
+            await whiteboardModule.InvokeVoidAsync("exportPng");
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (whiteboardModule is not null)
+        {
+            try
+            {
+                await whiteboardModule.InvokeVoidAsync("dispose");
+                await whiteboardModule.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // The browser page is already gone.
+            }
+        }
+    }
+}
